@@ -1,82 +1,59 @@
-const express = require('express');
+const TelegramBot = require('node-telegram-bot-api');
 const { createClient } = require('@supabase/supabase-js');
 const axios = require('axios');
-const FormData = require('form-data');
-const dotenv = require('dotenv');
 
-dotenv.config();
+// Credentials from user
+const TELEGRAM_BOT_TOKEN = '8946192502:AAHeyILypEAr_pGSzwkGEIfra3hiERkN1q4';
+const SUPABASE_URL = 'https://wcvttiyhcawluhvfdfvn.supabase.co';
+const SUPABASE_SERVICE_ROLE_KEY = 'sb_secret_RlbRHyYTcb1nx2NHm9PiIg_UCiy9Pun';
+const BUCKET_NAME = 'upsc-bpsc-notes';
 
-/**
- * PRODUCTION-GRADE BACKEND FOR "UPSC BPSC NOTES (OFFICIAL)"
- * Integrated with Supabase Storage & Telegram PDF Ingestion
- */
-
-const SUPABASE_URL = "https://wcvttiyhcawluhvfdfvn.supabase.co";
-const SUPABASE_SERVICE_ROLE_KEY = "sb_secret_KPxK9AGC-gpw8QW5crFLjQ_zKtJxwoS";
-const BUCKET_NAME = "upsc-bpsc-notes";
-const TELEGRAM_BOT_TOKEN = "8946192502:AAHeyILypEAr_pGSzwkGEIfra3hiERkN1q4";
-
+// Initialize Supabase and Telegram Bot
 const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
-const app = express();
-const PORT = process.env.PORT || 3000;
+const bot = new TelegramBot(TELEGRAM_BOT_TOKEN, { polling: true });
 
-app.use(express.json());
+console.log('--- UPSC BPSC NOTES Telegram Bot is Online ---');
 
-// Telegram Webhook to receive PDFs
-app.post('/api/telegram/webhook', async (req, res) => {
+bot.on('document', async (msg) => {
+    const chatId = msg.chat.id;
+    const doc = msg.document;
+
+    // 1. Filter for PDFs only
+    if (doc.mime_type !== 'application/pdf') {
+        return bot.sendMessage(chatId, '❌ Please send only PDF documents.');
+    }
+
     try {
-        const { channel_post } = req.body;
-        if (!channel_post || !channel_post.document) {
-            return res.sendStatus(200);
-        }
+        bot.sendMessage(chatId, '⏳ Processing and uploading your PDF to the app...');
 
-        const doc = channel_post.document;
-        if (doc.mime_type !== 'application/pdf') {
-            console.log(`[TELEGRAM] Ignored non-PDF file: ${doc.file_name}`);
-            return res.sendStatus(200);
-        }
+        // 2. Get file link from Telegram
+        const file = await bot.getFile(doc.file_id);
+        const downloadUrl = `https://api.telegram.org/file/bot${TELEGRAM_BOT_TOKEN}/${file.file_path}`;
 
-        console.log(`[TELEGRAM] Ingesting PDF: ${doc.file_name}`);
+        // 3. Download file buffer
+        const response = await axios.get(downloadUrl, { responseType: 'arraybuffer' });
+        const buffer = Buffer.from(response.data);
 
-        // 1. Get file path from Telegram
-        const fileResponse = await axios.get(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getFile?file_id=${doc.file_id}`);
-        const filePath = fileResponse.data.result.file_path;
-
-        // 2. Download file buffer
-        const downloadUrl = `https://api.telegram.org/file/bot${TELEGRAM_BOT_TOKEN}/${filePath}`;
-        const pdfBuffer = await axios.get(downloadUrl, { responseType: 'arraybuffer' });
-
-        // 3. Upload directly to Supabase Storage
-        const fileName = `${Date.now()}_${doc.file_name || 'telegram_upload.pdf'}`;
+        // 4. Upload directly to Supabase Storage
+        const fileName = `${Date.now()}_${doc.file_name || 'note.pdf'}`;
         const { data, error } = await supabase.storage
             .from(BUCKET_NAME)
-            .upload(fileName, pdfBuffer.data, {
+            .upload(fileName, buffer, {
                 contentType: 'application/pdf',
                 upsert: false
             });
 
-        if (error) {
-            console.error('[SUPABASE ERROR]', error.message);
-            return res.status(500).json({ error: error.message });
-        }
+        if (error) throw error;
 
-        const { data: { publicUrl } } = supabase.storage.from(BUCKET_NAME).getPublicUrl(fileName);
-
-        console.log(`[SUCCESS] PDF Uploaded to Supabase: ${publicUrl}`);
-        res.status(200).json({ success: true, url: publicUrl });
+        // 5. Success response
+        bot.sendMessage(chatId, '✅ PDF successfully uploaded to the app!');
+        console.log(`[SUCCESS] Uploaded: ${fileName}`);
 
     } catch (err) {
-        console.error('[SERVER ERROR]', err.message);
-        res.sendStatus(500);
+        console.error('[ERROR]', err.message);
+        bot.sendMessage(chatId, `❌ Failed to upload PDF: ${err.message}`);
     }
 });
 
-app.get('/', (req, res) => {
-    res.send('UPSC BPSC Production Engine (Supabase Storage Enabled) is Online.');
-});
-
-app.listen(PORT, '0.0.0.0', () => {
-    console.log(`UPSC BPSC Production Engine online on port ${PORT}`);
-    console.log(`Supabase URL: ${SUPABASE_URL}`);
-    console.log(`Target Bucket: ${BUCKET_NAME}`);
-});
+// Error handling for polling
+bot.on('polling_error', (error) => console.log('[POLLING ERROR]', error.code));
